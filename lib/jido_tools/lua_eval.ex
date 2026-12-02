@@ -285,11 +285,7 @@ defmodule Jido.Tools.LuaEval do
     sandboxed_paths = Map.get(params, :sandboxed_paths, [])
 
     if is_integer(max_heap_bytes) and max_heap_bytes > 0 do
-      :erlang.process_flag(:max_heap_size, %{
-        size: bytes_to_heap_words(max_heap_bytes),
-        kill: true,
-        error_logger: false
-      })
+      put_max_heap_size(bytes_to_heap_words(max_heap_bytes))
     end
 
     with {:ok, lua_options} <- build_lua_options(enable_unsafe_libs, max_call_depth),
@@ -412,6 +408,19 @@ defmodule Jido.Tools.LuaEval do
     true
   rescue
     ArgumentError -> false
+  end
+
+  # Large strings live outside the process heap as shared binaries, so without
+  # `include_shared_binaries` a script could build hundreds of megabytes of them under any
+  # heap limit. The option is used where the runtime supports it (OTP 26 and later).
+  defp put_max_heap_size(words) do
+    limit = %{size: words, kill: true, error_logger: false}
+
+    try do
+      :erlang.process_flag(:max_heap_size, Map.put(limit, :include_shared_binaries, true))
+    rescue
+      ArgumentError -> :erlang.process_flag(:max_heap_size, limit)
+    end
   end
 
   defp bytes_to_heap_words(bytes) do

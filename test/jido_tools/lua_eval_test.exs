@@ -292,6 +292,21 @@ defmodule Jido.Tools.LuaEvalTest do
     end
   end
 
+  describe "heap limit and large strings" do
+    @tag :capture_log
+    test "counts large strings, which live outside the process heap" do
+      params = %{
+        code: "local t = {} for i = 1, 200 do t[i] = string.rep('x', 1000000) .. i end return #t",
+        max_heap_bytes: 16_000_000,
+        timeout_ms: 5000
+      }
+
+      assert {:error, %Error.ExecutionFailureError{} = error} = LuaEval.run(params, @context)
+      assert %{type: :lua_error, message: message} = error.details[:reason]
+      assert message =~ "Lua task exited"
+    end
+  end
+
   describe "lua dependency compatibility" do
     test "builds default options for lua 0.4" do
       assert {:ok, []} = LuaEval.build_lua_options(false, 0, ~c"0.4.0")
