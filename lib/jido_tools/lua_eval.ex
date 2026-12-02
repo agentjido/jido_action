@@ -8,6 +8,7 @@ defmodule Jido.Tools.LuaEval do
   - **Timeout protection:** Configurable timeout with task isolation
   - **Call-depth protection:** Optional Lua.ex 1.0 recursion guard for nested Lua calls
   - **Instruction budget:** Optional Lua.ex 1.0 cap on VM instructions per evaluation
+  - **String size cap:** Optional Lua.ex 1.0 ceiling on any single string the VM builds
   - **Extra sandboxing:** Sandbox further paths (such as `os.time` or `debug`) on top of the defaults
   - **Global injection:** Pass Elixir values into the Lua environment
   - **Flexible returns:** Return all values or just the first one
@@ -33,6 +34,10 @@ defmodule Jido.Tools.LuaEval do
   a single evaluation may execute (Lua.ex 1.0.0-rc.3 or later). A script that runs
   past the budget fails with an "instruction budget exceeded" error, independently
   of the wall-clock timeout.
+
+  Set `max_string_bytes` to a positive integer to cap any single string the VM builds
+  (Lua.ex 1.0); `string.rep` and `..` past it fail with "resulting string too large"
+  before the string is allocated.
 
   Lua.ex's default sandbox leaves some functions reachable, such as `os.time`,
   `os.date`, `os.clock`, the `debug` table and `collectgarbage`. Pass
@@ -128,6 +133,12 @@ defmodule Jido.Tools.LuaEval do
         default: 0,
         doc:
           "Maximum VM instructions per evaluation (0 = disabled / infinity; requires Lua.ex 1.0.0-rc.3 or later)."
+      ],
+      max_string_bytes: [
+        type: :non_neg_integer,
+        default: 0,
+        doc:
+          "Maximum bytes of any single string the VM builds (0 = Lua.ex's default; requires Lua.ex 1.0)."
       ],
       sandboxed_paths: [
         type: {:list, {:list, :string}},
@@ -282,6 +293,7 @@ defmodule Jido.Tools.LuaEval do
     max_call_depth = Map.get(params, :max_call_depth, 0)
     max_heap_bytes = Map.get(params, :max_heap_bytes, @default_max_heap_bytes)
     max_instructions = Map.get(params, :max_instructions, 0)
+    max_string_bytes = Map.get(params, :max_string_bytes, 0)
     sandboxed_paths = Map.get(params, :sandboxed_paths, [])
 
     if is_integer(max_heap_bytes) and max_heap_bytes > 0 do
@@ -289,7 +301,8 @@ defmodule Jido.Tools.LuaEval do
     end
 
     with {:ok, lua_options} <- build_lua_options(enable_unsafe_libs, max_call_depth),
-         {:ok, lua_options} <- put_max_instructions(lua_options, max_instructions) do
+         {:ok, lua_options} <- put_max_instructions(lua_options, max_instructions),
+         {:ok, lua_options} <- put_max_string_bytes(lua_options, max_string_bytes) do
       try do
         lua =
           lua_options
@@ -380,6 +393,28 @@ defmodule Jido.Tools.LuaEval do
 
   defp lua_accepts_max_instructions_option? do
     _lua = Lua.new(max_instructions: 1)
+    true
+  rescue
+    ArgumentError -> false
+  end
+
+  @doc false
+  def put_max_string_bytes(opts, max_string_bytes)
+      when is_integer(max_string_bytes) and max_string_bytes > 0 do
+    if lua_accepts_max_string_bytes_option?() do
+      {:ok, Keyword.put(opts, :max_string_bytes, max_string_bytes)}
+    else
+      return_error(
+        :dependency_error,
+        "Lua max_string_bytes requires lua 1.0; the installed lua version does not support it"
+      )
+    end
+  end
+
+  def put_max_string_bytes(opts, _), do: {:ok, opts}
+
+  defp lua_accepts_max_string_bytes_option? do
+    _lua = Lua.new(max_string_bytes: 1024)
     true
   rescue
     ArgumentError -> false

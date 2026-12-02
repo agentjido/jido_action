@@ -292,6 +292,39 @@ defmodule Jido.Tools.LuaEvalTest do
     end
   end
 
+  describe "string size cap" do
+    test "refuses a string past the cap before building it" do
+      params = %{code: "return #string.rep('x', 100000)", max_string_bytes: 65_536}
+
+      assert {:error, %Error.ExecutionFailureError{} = error} = LuaEval.run(params, @context)
+      assert %{type: :lua_error, message: message} = error.details[:reason]
+      assert message =~ "resulting string too large"
+    end
+
+    test "refuses concatenation past the cap" do
+      params = %{
+        code: "local s = 'x' for i = 1, 20 do s = s .. s end return #s",
+        max_string_bytes: 65_536
+      }
+
+      assert {:error, %Error.ExecutionFailureError{}} = LuaEval.run(params, @context)
+    end
+
+    test "allows strings within the cap" do
+      params = %{
+        code: "return #string.rep('x', 1000)",
+        max_string_bytes: 65_536,
+        return_mode: :first
+      }
+
+      assert {:ok, %{result: 1000}} = LuaEval.run(params, @context)
+    end
+
+    test "leaves options unchanged when max_string_bytes is 0" do
+      assert {:ok, []} = LuaEval.put_max_string_bytes([], 0)
+    end
+  end
+
   describe "heap limit and large strings" do
     @tag :capture_log
     test "counts large strings, which live outside the process heap" do
@@ -360,6 +393,7 @@ defmodule Jido.Tools.LuaEvalTest do
       assert Map.has_key?(properties, "max_heap_bytes")
       assert Map.has_key?(properties, "max_instructions")
       assert Map.has_key?(properties, "sandboxed_paths")
+      assert Map.has_key?(properties, "max_string_bytes")
     end
   end
 end

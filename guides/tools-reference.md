@@ -463,6 +463,7 @@ Requires the optional dependency `{:lua, "~> 0.4 or ~> 1.0.0-rc"}`.
 - `max_call_depth` (integer, default: 0): Maximum nested Lua call depth (0 = disabled; requires Lua.ex 1.0)
 - `max_heap_bytes` (integer, default: 67108864): Per-process heap limit in bytes (0 = disabled)
 - `max_instructions` (integer, default: 0): Maximum VM instructions per evaluation (0 = disabled; requires Lua.ex 1.0.0-rc.3 or later); a script past the budget fails with "instruction budget exceeded"
+- `max_string_bytes` (integer, default: 0): Maximum bytes of any single string the VM builds (0 = Lua.ex's default; requires Lua.ex 1.0); `string.rep` and `..` past it fail before allocating
 - `sandboxed_paths` (list of lists of strings, default: []): Additional Lua paths to sandbox on top of Lua.ex's defaults, such as `[["os", "time"], ["os", "date"], ["os", "clock"], ["debug"], ["collectgarbage"]]`, which the defaults leave reachable
 
 ### ZoiExample
