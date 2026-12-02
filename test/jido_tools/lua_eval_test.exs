@@ -198,6 +198,100 @@ defmodule Jido.Tools.LuaEvalTest do
     end
   end
 
+  describe "instruction budget" do
+    test "stops a runaway loop when the budget is exceeded" do
+      params = %{
+        code: "local i = 0; while true do i = i + 1 end",
+        max_instructions: 10_000,
+        timeout_ms: 5000
+      }
+
+      assert {:error, %Error.ExecutionFailureError{} = error} = LuaEval.run(params, @context)
+      assert error.details[:type] == :lua_error
+      assert %{type: :lua_error, message: message} = error.details[:reason]
+      assert message =~ "instruction budget exceeded"
+    end
+
+    test "allows execution within the budget" do
+      params = %{
+        code: "local s = 0; for i = 1, 10 do s = s + i end; return s",
+        max_instructions: 10_000
+      }
+
+      assert {:ok, %{results: [55]}} = LuaEval.run(params, @context)
+    end
+
+    test "passes max_instructions through for lua 1.0" do
+      assert {:ok, opts} = LuaEval.put_max_instructions([], 500, ~c"1.0.2")
+      assert opts[:max_instructions] == 500
+    end
+
+    test "leaves options unchanged when max_instructions is 0" do
+      assert {:ok, []} = LuaEval.put_max_instructions([], 0, ~c"0.4.0")
+    end
+
+    test "rejects max_instructions for lua 0.4 with a dependency error" do
+      assert {:error, %Error.ExecutionFailureError{} = error} =
+               LuaEval.put_max_instructions([], 500, ~c"0.4.0")
+
+      assert error.details[:type] == :dependency_error
+      assert %{type: :dependency_error, message: message} = error.details[:reason]
+      assert message =~ "requires lua >= 1.0.0-rc.3"
+    end
+  end
+
+  describe "additional sandboxed paths" do
+    test "default sandbox leaves os.time reachable" do
+      assert {:ok, %{result: time}} =
+               LuaEval.run(%{code: "return os.time()", return_mode: :first}, @context)
+
+      assert is_integer(time)
+    end
+
+    for {name, code} <- [
+          {"os.time", "return os.time()"},
+          {"os.date", "return os.date('%Y')"},
+          {"os.clock", "return os.clock()"},
+          {"debug", "return debug.traceback()"},
+          {"collectgarbage", "return collectgarbage('count')"}
+        ] do
+      test "blocks #{name} when listed" do
+        params = %{
+          code: unquote(code),
+          sandboxed_paths: [
+            ["os", "time"],
+            ["os", "date"],
+            ["os", "clock"],
+            ["debug"],
+            ["collectgarbage"]
+          ]
+        }
+
+        assert {:error, %Error.ExecutionFailureError{} = error} = LuaEval.run(params, @context)
+        assert error.details[:type] == :lua_error
+        assert %{type: :lua_error, message: message} = error.details[:reason]
+        # A listed function raises "... is sandboxed"; a listed table (debug) is replaced by
+        # a sandboxed function, so indexing it fails.
+        assert message =~ "sandboxed" or message =~ "global 'debug'"
+      end
+    end
+
+    test "keeps the default sandbox when extra paths are given" do
+      params = %{code: "return os.getenv('HOME')", sandboxed_paths: [["os", "time"]]}
+      assert {:error, %Error.ExecutionFailureError{}} = LuaEval.run(params, @context)
+    end
+
+    test "leaves unlisted functions available" do
+      params = %{
+        code: "return math.floor(7 / 2)",
+        sandboxed_paths: [["os", "time"]],
+        return_mode: :first
+      }
+
+      assert {:ok, %{result: 3}} = LuaEval.run(params, @context)
+    end
+  end
+
   describe "lua dependency compatibility" do
     test "builds default options for lua 0.4" do
       assert {:ok, []} = LuaEval.build_lua_options(false, 0, ~c"0.4.0")
@@ -249,6 +343,8 @@ defmodule Jido.Tools.LuaEvalTest do
       assert Map.has_key?(properties, "timeout_ms")
       assert Map.has_key?(properties, "max_call_depth")
       assert Map.has_key?(properties, "max_heap_bytes")
+      assert Map.has_key?(properties, "max_instructions")
+      assert Map.has_key?(properties, "sandboxed_paths")
     end
   end
 end

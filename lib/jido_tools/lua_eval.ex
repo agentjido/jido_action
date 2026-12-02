@@ -7,6 +7,8 @@ defmodule Jido.Tools.LuaEval do
   - **Safe by default:** Uses Lua.ex sandbox defaults to disable unsafe functions
   - **Timeout protection:** Configurable timeout with task isolation
   - **Call-depth protection:** Optional Lua.ex 1.0 recursion guard for nested Lua calls
+  - **Instruction budget:** Optional Lua.ex 1.0 cap on VM instructions per evaluation
+  - **Extra sandboxing:** Sandbox further paths (such as `os.time` or `debug`) on top of the defaults
   - **Global injection:** Pass Elixir values into the Lua environment
   - **Flexible returns:** Return all values or just the first one
 
@@ -26,6 +28,22 @@ defmodule Jido.Tools.LuaEval do
   caution). Lua.ex 1.0 still has no host shell or host filesystem access.
   Set `max_call_depth` to a positive integer to cap nested Lua function calls
   when using Lua.ex 1.0.
+
+  Set `max_instructions` to a positive integer to cap the number of VM instructions
+  a single evaluation may execute (Lua.ex 1.0.0-rc.3 or later). A script that runs
+  past the budget fails with an "instruction budget exceeded" error, independently
+  of the wall-clock timeout.
+
+  Lua.ex's default sandbox leaves some functions reachable, such as `os.time`,
+  `os.date`, `os.clock`, the `debug` table and `collectgarbage`. Pass
+  `sandboxed_paths` to sandbox further paths on top of the defaults; each path is a
+  list of names. Calling a sandboxed function raises a Lua runtime error; a sandboxed
+  table (such as `debug`) is replaced by such a function, so indexing it fails:
+
+      Jido.Tools.LuaEval.run(%{
+        code: "return os.time()",
+        sandboxed_paths: [["os", "time"], ["os", "date"], ["os", "clock"], ["debug"], ["collectgarbage"]]
+      }, %{})
 
   ## Examples
 
@@ -59,6 +77,7 @@ defmodule Jido.Tools.LuaEval do
 
   @lua_dependency_requirement "~> 0.4 or ~> 1.0.0-rc"
   @lua_max_call_depth_requirement "~> 1.0.0-rc"
+  @lua_max_instructions_requirement ">= 1.0.0-rc.3"
   @deadline_key :__jido_deadline_ms__
   @default_max_heap_bytes 64 * 1024 * 1024
 
@@ -103,6 +122,18 @@ defmodule Jido.Tools.LuaEval do
         type: :non_neg_integer,
         default: @default_max_heap_bytes,
         doc: "Per-process heap limit in bytes (0 = disabled)."
+      ],
+      max_instructions: [
+        type: :non_neg_integer,
+        default: 0,
+        doc:
+          "Maximum VM instructions per evaluation (0 = disabled / infinity; requires Lua.ex 1.0.0-rc.3 or later)."
+      ],
+      sandboxed_paths: [
+        type: {:list, {:list, :string}},
+        default: [],
+        doc:
+          "Additional Lua paths to sandbox on top of the defaults, e.g. [[\"os\", \"time\"], [\"debug\"]]."
       ]
     ],
     output_schema: []
@@ -250,6 +281,8 @@ defmodule Jido.Tools.LuaEval do
     enable_unsafe_libs = Map.get(params, :enable_unsafe_libs, false)
     max_call_depth = Map.get(params, :max_call_depth, 0)
     max_heap_bytes = Map.get(params, :max_heap_bytes, @default_max_heap_bytes)
+    max_instructions = Map.get(params, :max_instructions, 0)
+    sandboxed_paths = Map.get(params, :sandboxed_paths, [])
 
     if is_integer(max_heap_bytes) and max_heap_bytes > 0 do
       :erlang.process_flag(:max_heap_size, %{
@@ -259,11 +292,13 @@ defmodule Jido.Tools.LuaEval do
       })
     end
 
-    with {:ok, lua_options} <- build_lua_options(enable_unsafe_libs, max_call_depth) do
+    with {:ok, lua_options} <- build_lua_options(enable_unsafe_libs, max_call_depth),
+         {:ok, lua_options} <- put_max_instructions(lua_options, max_instructions) do
       try do
         lua =
           lua_options
           |> Lua.new()
+          |> sandbox_paths(sandboxed_paths)
           |> inject_globals(globals)
 
         {values, _state} = Lua.eval!(lua, code)
@@ -315,6 +350,48 @@ defmodule Jido.Tools.LuaEval do
   end
 
   defp maybe_put_max_call_depth(opts, _, _), do: {:ok, opts}
+
+  @doc false
+  def put_max_instructions(opts, max_instructions, lua_version \\ Application.spec(:lua, :vsn))
+
+  def put_max_instructions(opts, max_instructions, lua_version)
+      when is_integer(max_instructions) and max_instructions > 0 do
+    if lua_supports_max_instructions?(lua_version) do
+      {:ok, Keyword.put(opts, :max_instructions, max_instructions)}
+    else
+      return_error(
+        :dependency_error,
+        "Lua max_instructions requires lua #{@lua_max_instructions_requirement}; the installed lua version does not support it"
+      )
+    end
+  end
+
+  def put_max_instructions(opts, _, _), do: {:ok, opts}
+
+  defp lua_supports_max_instructions?(vsn) when is_list(vsn) do
+    vsn
+    |> List.to_string()
+    |> lua_supports_max_instructions?()
+  end
+
+  defp lua_supports_max_instructions?(vsn) when is_binary(vsn) do
+    Version.match?(vsn, @lua_max_instructions_requirement, allow_pre: true)
+  rescue
+    _ -> lua_accepts_max_instructions_option?()
+  end
+
+  defp lua_supports_max_instructions?(_), do: lua_accepts_max_instructions_option?()
+
+  defp lua_accepts_max_instructions_option? do
+    _lua = Lua.new(max_instructions: 1)
+    true
+  rescue
+    ArgumentError -> false
+  end
+
+  defp sandbox_paths(lua, paths) do
+    Enum.reduce(paths || [], lua, fn path, acc -> Lua.sandbox(acc, path) end)
+  end
 
   defp lua_supports_max_call_depth?(vsn) when is_list(vsn) do
     vsn

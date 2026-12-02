@@ -462,6 +462,8 @@ Requires the optional dependency `{:lua, "~> 0.4 or ~> 1.0.0-rc"}`.
 - `timeout_ms` (integer, default: 1000): Execution timeout in milliseconds
 - `max_call_depth` (integer, default: 0): Maximum nested Lua call depth (0 = disabled; requires Lua.ex 1.0)
 - `max_heap_bytes` (integer, default: 67108864): Per-process heap limit in bytes (0 = disabled)
+- `max_instructions` (integer, default: 0): Maximum VM instructions per evaluation (0 = disabled; requires Lua.ex 1.0.0-rc.3 or later); a script past the budget fails with "instruction budget exceeded"
+- `sandboxed_paths` (list of lists of strings, default: []): Additional Lua paths to sandbox on top of Lua.ex's defaults, such as `[["os", "time"], ["os", "date"], ["os", "clock"], ["debug"], ["collectgarbage"]]`, which the defaults leave reachable
 
 ### ZoiExample
 A production-quality example demonstrating Zoi schema features. Use this as a reference for building actions with complex validation.
