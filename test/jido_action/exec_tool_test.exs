@@ -57,13 +57,12 @@ defmodule Jido.Action.ToolTest do
   end
 
   describe "execute_action/3" do
-    # test "executes the action and returns JSON-encoded result" do
-    #   params = %{"value" => 42}
-    #   context = %{}
+    test "keeps permissive numeric conversion by default" do
+      assert {:ok, result} =
+               Tool.execute_action(TestActions.BasicAction, %{"value" => "42abc"}, %{})
 
-    #   assert {:ok, result} = Tool.execute_action(TestActions.BasicAction, params, context)
-    #   assert Jason.decode!(result) == %{"value" => 42}
-    # end
+      assert Jason.decode!(result) == %{"value" => 42}
+    end
 
     test "returns JSON-encoded error on failure" do
       params = %{"invalid" => "params"}
@@ -110,6 +109,102 @@ defmodule Jido.Action.ToolTest do
       assert {:error, error} = Tool.execute_action(UninspectableErrorAction, %{}, %{})
       assert {:ok, %{"error" => message}} = Jason.decode(error)
       assert message =~ "RaisingInspectStruct"
+    end
+  end
+
+  describe "numeric coercion for NimbleOptions schemas" do
+    @schema [count: [type: :integer], rate: [type: :float]]
+
+    test "the default and explicit permissive mode accept numeric prefixes" do
+      params = %{"count" => "123junk", "rate" => "3.5ms"}
+      expected = %{count: 123, rate: 3.5}
+
+      assert Tool.convert_params_using_schema(params, @schema) === expected
+
+      assert Tool.convert_params_using_schema(params, @schema, numeric_coercion: :permissive) ===
+               expected
+
+      assert Tool.convert_params_using_schema(%{count: "2.5"}, @schema) === %{count: 2}
+    end
+
+    test "strict mode converts complete numbers and preserves invalid strings for validation" do
+      opts = [numeric_coercion: :strict]
+
+      assert Tool.convert_params_using_schema(%{"count" => "-42", "rate" => "3.5"}, @schema, opts) ===
+               %{count: -42, rate: 3.5}
+
+      assert Tool.convert_params_using_schema(%{count: 42, rate: 3}, @schema, opts) ===
+               %{count: 42, rate: 3.0}
+
+      for {count, rate} <- [{"123junk", "3.5ms"}, {"2.5", "3.5 "}, {"", "invalid"}] do
+        params = %{"count" => count, "rate" => rate}
+
+        assert Tool.convert_params_using_schema(params, @schema, opts) ===
+                 %{count: count, rate: rate}
+      end
+    end
+
+    test "disabled mode preserves numeric types and still normalizes keys" do
+      opts = [numeric_coercion: :disabled]
+
+      assert Tool.convert_params_using_schema(%{"count" => "42", "rate" => "3.5"}, @schema, opts) ===
+               %{count: "42", rate: "3.5"}
+
+      assert Tool.convert_params_using_schema(%{count: 42, rate: 3}, @schema, opts) ===
+               %{count: 42, rate: 3}
+    end
+
+    test "execute_action/4 lets schema validation reject unconverted strings" do
+      for {mode, value} <- [strict: "2.5", disabled: "42"] do
+        assert {:error, error} =
+                 Tool.execute_action(TestActions.BasicAction, %{"value" => value}, %{},
+                   numeric_coercion: mode
+                 )
+
+        assert %{"error" => message} = Jason.decode!(error)
+        assert message =~ "integer"
+      end
+
+      params = %{"value" => "3.5ms", "amount" => 2.0}
+
+      assert {:error, error} =
+               Tool.execute_action(TestActions.Divide, params, %{}, numeric_coercion: :strict)
+
+      assert Jason.decode!(error)["error"] =~ "float"
+    end
+
+    test "tool callbacks keep their own mode independent of JSON Schema strictness" do
+      strict = Tool.to_tool(TestActions.BasicAction, numeric_coercion: :strict)
+      disabled = Tool.to_tool(TestActions.BasicAction, numeric_coercion: :disabled)
+      default = TestActions.BasicAction.to_tool()
+
+      assert strict.parameters_schema == Tool.to_tool(TestActions.BasicAction).parameters_schema
+      assert {:ok, _} = default.function.(%{"value" => "42abc"}, %{})
+      assert {:error, _} = strict.function.(%{"value" => "42abc"}, %{})
+      assert {:ok, result} = strict.function.(%{"value" => "42"}, %{})
+      assert Jason.decode!(result) == %{"value" => 42}
+      assert {:error, _} = disabled.function.(%{"value" => "42"}, %{})
+      assert {:ok, _} = disabled.function.(%{"value" => 42}, %{})
+    end
+
+    test "rejects an invalid mode before conversion or tool use" do
+      assert_raise ArgumentError, ~r/numeric_coercion/, fn ->
+        Tool.convert_params_using_schema(%{}, @schema, numeric_coercion: :invalid)
+      end
+
+      assert_raise ArgumentError, ~r/numeric_coercion/, fn ->
+        Tool.to_tool(TestActions.BasicAction, numeric_coercion: :invalid)
+      end
+    end
+  end
+
+  test "numeric coercion leaves Zoi and JSON Schema values unchanged" do
+    zoi = Zoi.map(%{count: Zoi.integer()})
+    json = %{"type" => "object", "properties" => %{"count" => %{"type" => "integer"}}}
+
+    for schema <- [zoi, json], mode <- [:permissive, :strict, :disabled] do
+      assert Tool.convert_params_using_schema(%{"count" => "42"}, schema, numeric_coercion: mode) ===
+               %{count: "42"}
     end
   end
 

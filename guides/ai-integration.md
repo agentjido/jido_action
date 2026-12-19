@@ -6,7 +6,8 @@ Jido Action provides seamless integration with AI systems through automatic tool
 
 ## Action to Tool Conversion
 
-Every action automatically converts to an AI-compatible tool definition:
+Use `to_tool/0` to get a tool definition for an action. This example uses
+`MyApp.Users.search/3` to query the application database.
 
 ```elixir
 defmodule MyApp.Actions.SearchUsers do
@@ -22,8 +23,6 @@ defmodule MyApp.Actions.SearchUsers do
       limit: [
         type: :integer, 
         default: 10,
-        min: 1,
-        max: 100,
         doc: "Maximum number of results"
       ],
       include_inactive: [
@@ -34,7 +33,7 @@ defmodule MyApp.Actions.SearchUsers do
     ]
 
   def run(params, _context) do
-    users = search_database(params.query, params.limit, params.include_inactive)
+    users = MyApp.Users.search(params.query, params.limit, params.include_inactive)
     {:ok, %{users: users, count: length(users)}}
   end
 end
@@ -79,6 +78,44 @@ If you need legacy non-strict schema generation for compatibility, call:
 
 ```elixir
 legacy_tool = Jido.Action.Tool.to_tool(MyApp.Actions.SearchUsers, strict: false)
+```
+
+### Numeric input for NimbleOptions fields
+
+Use `:numeric_coercion` to control how a tool reads top-level `:integer` and
+`:float` fields. The default is `:permissive`. Use `:strict` to prevent a
+tool from reading `"2.5"` as an integer limit of `2`. Use `:disabled` when
+the caller must supply the exact numeric type.
+
+| Input and field type | `:permissive` | `:strict` | `:disabled` |
+| --- | --- | --- | --- |
+| `"42"` as `:integer` | `42` | `42` | `"42"` |
+| `"2.5"` as `:integer` | `2` | `"2.5"` | `"2.5"` |
+| `"3.5ms"` as `:float` | `3.5` | `"3.5ms"` | `"3.5ms"` |
+| `3` as `:float` | `3.0` | `3.0` | `3` |
+
+`convert_params_using_schema/3` keeps invalid values so that the action can
+report a validation error before it runs.
+
+```elixir
+alias Jido.Action.Tool
+
+params = %{"query" => "Lee", "limit" => "2.5"}
+schema = MyApp.Actions.SearchUsers.schema()
+
+Tool.convert_params_using_schema(params, schema, numeric_coercion: :strict)
+# => %{query: "Lee", limit: "2.5"}
+
+{:error, _json} =
+  Tool.execute_action(MyApp.Actions.SearchUsers, params, %{}, numeric_coercion: :strict)
+```
+
+To use the same mode for every call to a tool, set it in `to_tool/2`.
+The separate `strict: true` option controls the generated JSON Schema.
+
+```elixir
+tool = Tool.to_tool(MyApp.Actions.SearchUsers, strict: true, numeric_coercion: :strict)
+{:error, _json} = tool.function.(params, %{})
 ```
 
 ## Using with OpenAI

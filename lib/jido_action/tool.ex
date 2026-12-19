@@ -13,17 +13,21 @@ defmodule Jido.Action.Tool do
   ## Tool Formats
 
   - `to_tool/1` - Returns a generic tool map with name, description, function, and schema
-  - `to_tool/2` - Same as `to_tool/1` with JSON schema options (e.g., strict mode)
+  - `to_tool/2` - Sets JSON Schema and numeric conversion options
 
   ## Utility Functions
 
   - `convert_params_using_schema/2` - Normalizes LLM arguments (string keys → atom keys, type coercion)
+  - `convert_params_using_schema/3` - Sets the numeric conversion mode for one call
   - `build_parameters_schema/1` - Converts action schema to JSON Schema format
   - `build_parameters_schema/2` - Same as `build_parameters_schema/1` with schema options
   - `execute_action/3` - Executes an action with schema-based param conversion
+  - `execute_action/4` - Executes an action with a numeric conversion mode
   """
 
   alias Jido.Action.{Error, Sanitizer, Schema}
+
+  @type numeric_coercion :: :permissive | :strict | :disabled
 
   @type tool :: %{
           name: String.t(),
@@ -56,27 +60,39 @@ defmodule Jido.Action.Tool do
   @spec to_tool(module()) :: tool()
   def to_tool(action) when is_atom(action), do: to_tool(action, [])
 
+  @doc """
+  Builds a tool with options for its schema and callback.
+
+  The `:strict` option controls the generated JSON Schema. The callback uses
+  `:numeric_coercion` as described in `convert_params_using_schema/3`.
+  These options are independent.
+  """
   @spec to_tool(module(), keyword()) :: tool()
   def to_tool(action, opts) when is_atom(action) and is_list(opts) do
+    mode = numeric_coercion!(opts)
+
     %{
       name: action.name(),
       description: action.description(),
-      function: &execute_action(action, &1, &2),
-      parameters_schema: build_parameters_schema(action.schema(), opts)
+      function: &execute_action(action, &1, &2, numeric_coercion: mode),
+      parameters_schema:
+        build_parameters_schema(action.schema(), Keyword.delete(opts, :numeric_coercion))
     }
   end
 
   @doc """
   Executes an action and formats the result for tool output.
 
-  This function is typically used as the function value in the tool representation.
+  Set `:numeric_coercion` as described in `convert_params_using_schema/3`.
+  The action validates the converted parameters before execution.
   Error payloads intentionally remain the legacy `%{"error" => binary}` JSON
   shape for compatibility.
   """
   @spec execute_action(module(), map(), map()) :: {:ok, String.t()} | {:error, String.t()}
-  def execute_action(action, params, context) do
-    # Convert string keys to atom keys and handle type conversion based on schema
-    converted_params = convert_params_using_schema(params, action.schema())
+  @spec execute_action(module(), map(), map(), numeric_coercion: numeric_coercion()) ::
+          {:ok, String.t()} | {:error, String.t()}
+  def execute_action(action, params, context, opts \\ []) do
+    converted_params = convert_params_using_schema(params, action.schema(), opts)
     safe_context = context || %{}
 
     case Jido.Exec.run(action, converted_params, safe_context) do
@@ -92,25 +108,43 @@ defmodule Jido.Action.Tool do
   end
 
   @doc """
-  Helper function to convert params using schema information.
+  Converts parameters before schema validation.
 
   Converts string keys to atom keys and handles type conversion based on schema.
   Supports both atom and string input keys, and preserves unknown keys (open validation).
   A present `nil` value is dropped only when the key is optional and its schema
   does not allow `nil`, so an action default can still apply. Required keys and
   keys whose schemas allow `nil` keep the value for validation.
+
+  For top-level NimbleOptions fields of type `:integer` or `:float`,
+  `:numeric_coercion` selects how to convert values.
+
+    * `:permissive` (default) accepts a numeric prefix. For example, `"2.5"` becomes `2` for an integer.
+    * `:strict` converts a string only if the parser consumes the entire string.
+    * `:disabled` preserves the input type, including integers in float fields.
+
+  Both parsing modes convert integers to floats for float fields. Strings that
+  fail to parse stay unchanged for validation. Zoi and JSON Schema maps keep
+  their existing behavior. An invalid mode raises `ArgumentError`.
   """
-  def convert_params_using_schema(params, schema) when is_map(params) do
+  @spec convert_params_using_schema(map(), Schema.t()) :: map()
+  @spec convert_params_using_schema(map(), Schema.t(), numeric_coercion: numeric_coercion()) ::
+          map()
+  def convert_params_using_schema(params, schema, opts \\ []) when is_map(params) do
+    mode = numeric_coercion!(opts)
+
     case Schema.schema_type(schema) do
-      :json_schema ->
-        convert_params_using_json_schema(params, schema)
+      :nimble -> convert_params_using_nimble_schema(params, schema, mode)
+      :json_schema -> convert_params_using_json_schema(params, schema)
+      :zoi -> convert_params_using_zoi_schema(params, schema)
+      _ -> params
+    end
+  end
 
-      :zoi ->
-        convert_params_using_zoi_schema(params, schema)
-
-      _ ->
-        schema_keys = Schema.known_keys(schema)
-        convert_params_using_known_keys(params, schema, schema_keys)
+  defp numeric_coercion!(opts) do
+    case Keyword.get(opts, :numeric_coercion, :permissive) do
+      mode when mode in [:permissive, :strict, :disabled] -> mode
+      other -> raise ArgumentError, "invalid :numeric_coercion mode: #{inspect(other)}"
     end
   end
 
@@ -126,16 +160,16 @@ defmodule Jido.Action.Tool do
           []
       end)
 
-    convert_params_using_key_pairs(params, schema, key_pairs)
+    convert_params_using_key_pairs(params, schema, key_pairs, fn _, _, value -> value end)
   end
 
-  defp convert_params_using_known_keys(params, schema, schema_keys) do
-    key_pairs = Enum.map(schema_keys, fn key -> {key, to_string(key)} end)
-    convert_params_using_key_pairs(params, schema, key_pairs)
-  end
+  defp convert_params_using_nimble_schema(params, schema, mode) do
+    key_pairs = Enum.map(Schema.known_keys(schema), fn key -> {key, to_string(key)} end)
 
-  defp convert_params_using_key_pairs(params, schema, key_pairs) do
-    convert_params_using_key_pairs(params, schema, key_pairs, &convert_value_with_schema/3)
+    convert_params_using_key_pairs(params, schema, key_pairs, fn schema, key, value ->
+      type = schema |> Keyword.get(key, []) |> Keyword.get(:type)
+      coerce_value(type, value, mode)
+    end)
   end
 
   defp convert_params_using_key_pairs(params, schema, key_pairs, convert_value) do
@@ -372,44 +406,25 @@ defmodule Jido.Action.Tool do
     end)
   end
 
-  defp convert_value_with_schema(schema, key, value) when is_list(schema) do
-    schema_entry = Keyword.get(schema, key, [])
-    type = Keyword.get(schema_entry, :type)
-    coerce_value(type, value)
+  defp coerce_value(_type, value, :disabled), do: value
+
+  defp coerce_value(:float, value, mode) when is_binary(value) do
+    parsed_number(Float.parse(value), value, mode)
   end
 
-  defp convert_value_with_schema(_schema, _key, value) do
-    # For Zoi schemas, let the validation handle conversion
-    value
-  end
-
-  defp coerce_value(:float, value) when is_binary(value) do
-    parse_float(value)
-  end
-
-  defp coerce_value(:float, value) when is_integer(value) do
+  defp coerce_value(:float, value, _mode) when is_integer(value) do
     value * 1.0
   end
 
-  defp coerce_value(:integer, value) when is_binary(value) do
-    parse_integer(value)
+  defp coerce_value(:integer, value, mode) when is_binary(value) do
+    parsed_number(Integer.parse(value), value, mode)
   end
 
-  defp coerce_value(_type, value), do: value
+  defp coerce_value(_type, value, _mode), do: value
 
-  defp parse_float(value) do
-    case Float.parse(value) do
-      {num, _} -> num
-      :error -> value
-    end
-  end
-
-  defp parse_integer(value) do
-    case Integer.parse(value) do
-      {num, _} -> num
-      :error -> value
-    end
-  end
+  defp parsed_number({number, ""}, _value, _mode), do: number
+  defp parsed_number({number, _rest}, _value, :permissive), do: number
+  defp parsed_number(_result, value, _mode), do: value
 
   @doc """
   Builds a parameters schema for the tool based on the action's schema.
