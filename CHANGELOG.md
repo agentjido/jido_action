@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- changelog -->
 
+## [v2.5.0](https://github.com/agentjido/jido_action/compare/v2.4.0...v2.5.0) (2026-12-19)
+
+
+
+
+### Features:
+
+* tool: support per-call numeric coercion for NimbleOptions (#328) by mikehostetler
+
+* lua_eval: add max_instructions and sandboxed_paths options (#325) by masegraye
+
+### Bug Fixes:
+
+* deps: support Zoi 0.18.11 and 0.20 in Jido Action V2 (#329) by mikehostetler
+
 ## [v2.4.0](https://github.com/agentjido/jido_action/compare/v2.3.2...v2.4.0) (2026-10-08)
 
 
