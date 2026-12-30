@@ -354,6 +354,11 @@ defmodule Jido.Tools.LuaEvalTest do
       assert opts[:max_call_depth] == 8
     end
 
+    test "passes max_call_depth through for lua 1.1" do
+      assert {:ok, opts} = LuaEval.build_lua_options(false, 8, ~c"1.1.0")
+      assert opts[:max_call_depth] == 8
+    end
+
     test "falls back to installed capabilities when lua version is unavailable" do
       assert {:ok, opts} = LuaEval.build_lua_options(false, 8, nil)
       assert opts[:max_call_depth] == 8
