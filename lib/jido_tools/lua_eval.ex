@@ -80,8 +80,8 @@ defmodule Jido.Tools.LuaEval do
 
   alias Jido.Action.Error
 
-  @lua_dependency_requirement "~> 0.4 or ~> 1.0.0-rc"
-  @lua_max_call_depth_requirement "~> 1.0.0-rc"
+  @lua_max_call_depth_requirement "~> 1.0.0-rc or ~> 1.1.0"
+  @lua_dependency_requirement "~> 0.4 or #{@lua_max_call_depth_requirement}"
   @lua_max_instructions_requirement ">= 1.0.0-rc.3"
   @deadline_key :__jido_deadline_ms__
   @default_max_heap_bytes 64 * 1024 * 1024
