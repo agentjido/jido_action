@@ -10,12 +10,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  KILN: https://http--kiln-controller--default--eboss.sprites.app
-
 jobs:
   wake:
     name: Wake
+    permissions:
+      statuses: read
     if: github.event_name == 'push' && github.actor_id == '84222' && github.triggering_actor == github.actor
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -24,14 +23,18 @@ jobs:
     steps:
       - id: route
         name: Select a runner before starting work
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           route=hosted
-          for i in {1..14}; do
-            reply=$(curl -fsS --max-time 4 "$KILN/route/$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT/$GITHUB_SHA") || reply=wait
-            case "$reply" in
-              kiln) route=kiln; break ;;
-              hosted) break ;;
-            esac
+          key="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT ready"
+          target="https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          for i in {1..12}; do
+            state=$(timeout 5s gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/statuses?per_page=100" |
+              jq -r --arg key "$key" --arg target "$target" '
+                [.[] | select(.creator.id == 84222 and .context == "kiln/action/ready" and
+                  .description == $key and .target_url == $target)][0].state // "wait"') || state=wait
+            if [[ "$state" == success ]]; then route=kiln; break; fi
             sleep 2
           done
           echo "route=$route" >> "$GITHUB_OUTPUT"
@@ -59,6 +62,8 @@ jobs:
 
   summary:
     name: Summary
+    permissions:
+      statuses: read
     if: always()
     needs: [wake, kiln, ci]
     runs-on: ubuntu-24.04
@@ -66,6 +71,7 @@ jobs:
     steps:
       - name: Require one successful route and verified cleanup
         env:
+          GH_TOKEN: ${{ github.token }}
           ROUTE: ${{ needs.wake.outputs.route }}
           MANAGED: ${{ needs.kiln.result }}
           HOSTED: ${{ needs.ci.result }}
@@ -76,11 +82,16 @@ jobs:
             exit 0
           fi
           [[ "$HOSTED" == skipped ]] || exit 1
-          for i in {1..50}; do
-            state=$(curl -fsS --max-time 3 "$KILN/result/$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT/$GITHUB_SHA") || state=wait
+          key="$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT cleanup"
+          target="https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          for i in {1..40}; do
+            state=$(timeout 5s gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/statuses?per_page=100" |
+              jq -r --arg key "$key" --arg target "$target" '
+                [.[] | select(.creator.id == 84222 and .context == "kiln/action/cleanup" and
+                  .description == $key and .target_url == $target)][0].state // "wait"') || state=wait
             case "$state" in
-              pass) test "$MANAGED" = success || exit 1; echo 'All six Kiln jobs passed and all runners and forks were removed.' >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
-              fail) exit 1 ;;
+              success) test "$MANAGED" = success || exit 1; echo 'All six Kiln jobs passed and all runners and forks were removed.' >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+              failure) exit 1 ;;
             esac
             sleep 3
           done
