@@ -1,57 +1,87 @@
 name: CI
-
 on:
   pull_request:
   merge_group:
   push:
-    branches:
-      - main
+    branches: [main]
 
+permissions: {}
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  actions: read
-  contents: read
+env:
+  KILN: https://http--kiln-controller--default--eboss.sprites.app
 
 jobs:
-  route:
-    name: Select CI
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.triggering_actor == github.actor
+  wake:
+    name: Wake
+    if: github.event_name == 'push' && github.actor_id == '84222' && github.triggering_actor == github.actor
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
-      native: ${{ steps.check.outputs.native }}
+      route: ${{ steps.route.outputs.route }}
     steps:
-      - id: check
-        name: Check the managed workflow at this commit
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - id: route
+        name: Select a runner before starting work
         run: |
-          set -euo pipefail
-          api="repos/$GITHUB_REPOSITORY"
-          file=sprite-kiln.yml
-          # Disconnect removes the file. Other actors and events always use hosted CI.
-          workflows=$(gh api "$api/contents/.github/workflows?ref=$GITHUB_SHA")
-          jq -e --arg file "$file" 'any(.[]; .name == $file and .type == "file")' <<<"$workflows" >/dev/null || exit 0
-          state=$(gh api "$api/actions/workflows/$file" --jq .state)
-          [[ $state == active ]] || exit 0
-          workflow=$(gh api -H 'Accept: application/vnd.github.raw+json' "$api/contents/.github/workflows/$file?ref=$GITHUB_SHA")
-          gate="    if: github.ref == 'refs/heads/main' && github.actor_id == '$GITHUB_ACTOR_ID' && github.triggering_actor == github.actor"
-          grep -Fxq "$gate" <<<"$workflow" || exit 0
-          echo "native=true" >> "$GITHUB_OUTPUT"
-          printf 'Kiln runs the checks for [this commit](%s/%s/commit/%s). See [Sprite Kiln](%s/%s/actions/workflows/sprite-kiln.yml) for the result.\n' \
-            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" >> "$GITHUB_STEP_SUMMARY"
+          route=hosted
+          for i in {1..14}; do
+            reply=$(curl -fsS --max-time 4 "$KILN/route/$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT/$GITHUB_SHA") || reply=wait
+            case "$reply" in
+              kiln) route=kiln; break ;;
+              hosted) break ;;
+            esac
+            sleep 2
+          done
+          echo "route=$route" >> "$GITHUB_OUTPUT"
+  kiln:
+    name: Kiln
+    needs: wake
+    if: needs.wake.outputs.route == 'kiln'
+    permissions:
+      contents: read
+    uses: agentjido/github-actions/.github/workflows/kiln-elixir.yml@4db126f13974002199856cfdbf1eadef2bf53295
 
   ci:
     name: CI
-    needs: route
-    if: "!cancelled() && needs.route.outputs.native != 'true'"
-    uses: agentjido/github-actions/.github/workflows/jido-ci.yml@fa16d77ff51210b52c1c283e96875eb9d5ca668c # v5
-    secrets: inherit
+    needs: wake
+    if: "!cancelled() && needs.wake.outputs.route != 'kiln'"
+    permissions:
+      contents: read
+      actions: read
+    uses: agentjido/github-actions/.github/workflows/jido-ci.yml@fa16d77ff51210b52c1c283e96875eb9d5ca668c
     with:
       runner: blacksmith-2vcpu-ubuntu-2404
       credo_command: mix credo --min-priority higher
       docs_command: mix docs -f html -f markdown
       test_command: mix test
+
+  summary:
+    name: Summary
+    if: always()
+    needs: [wake, kiln, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Require one successful route and verified cleanup
+        env:
+          ROUTE: ${{ needs.wake.outputs.route }}
+          MANAGED: ${{ needs.kiln.result }}
+          HOSTED: ${{ needs.ci.result }}
+        run: |
+          if [[ "$ROUTE" != kiln ]]; then
+            [[ "$HOSTED" == success && "$MANAGED" == skipped ]] || exit 1
+            echo 'Hosted CI passed' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          [[ "$HOSTED" == skipped ]] || exit 1
+          for i in {1..50}; do
+            state=$(curl -fsS --max-time 3 "$KILN/result/$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT/$GITHUB_SHA") || state=wait
+            case "$state" in
+              pass) test "$MANAGED" = success || exit 1; echo 'All six Kiln jobs passed and all runners and forks were removed.' >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+              fail) exit 1 ;;
+            esac
+            sleep 3
+          done
+          exit 1
