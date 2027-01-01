@@ -510,4 +510,4 @@ For information about dependency licenses, see the [LICENSE](LICENSE) file.
 - **Jido**: [https://jido.run](https://jido.run)
 - **Ecosystem**: [https://jido.run/ecosystem](https://jido.run/ecosystem)
 - **Discord**: [https://jido.run/discord](https://jido.run/discord)
-- **Jido Workbench**: [https://github.com/agentjido/jido_workbench](https://github.com/agentjido/jido_workbench)
+- **Jido Workbench**: [https://github.com/agentjido/jido_run](https://github.com/agentjido/jido_run)
